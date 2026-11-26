@@ -1,0 +1,5 @@
+subscription_id,customer_email,product,status,next_payment_date,last_payment_date,trial_end_date,total,billing_period,billing_interval,payment_method,created_date
+SUB-3001,alice@example.com,Monthly Widget Box,active,2026-11-20,2026-10-20,,29.99,month,1,stripe,2026-06-01
+SUB-3002,bob@example.com,Monthly Widget Box,on-hold,,2026-09-01,,29.99,month,1,stripe,2026-04-01
+SUB-3003,carol@example.com,Weekly Snack Box,pending,,,2026-11-18,12.50,week,1,stripe,2026-11-10
+SUB-3004,dave@example.com,,active,2026-12-01,2026-11-01,,19.99,month,1,stripe,2026-10-01

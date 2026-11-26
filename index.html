@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Woo Subscription Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Woo Subscription Doctor</h1><p>Audit a WooCommerce Subscriptions CSV export for the mistakes that quietly stop recurring revenue: overdue or missing renewal dates, missing payment methods, long holds, trials that ended without a payment, and duplicate subscriptions, plus an active MRR estimate.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the CSV export</label>
+<textarea id="input" spellcheck="false" placeholder="Paste CSV with a header row (subscription_id, customer_email, product, status, next_payment_date, last_payment_date, trial_end_date, total, billing_period, billing_interval, payment_method, created_date), or load the sample."></textarea>
+<label>Audit options</label>
+<div class="grid">
+<div><label for="opt-grace">Grace days</label><input type="number" id="opt-grace" step="1" value="1"></div>
+<div><label for="opt-hold">Hold days</label><input type="number" id="opt-hold" step="1" value="14"></div>
+<div><label for="opt-renewal">Renewal window (days)</label><input type="number" id="opt-renewal" step="1" value="7"></div>
+<div><label for="opt-trial">Trial window (days)</label><input type="number" id="opt-trial" step="1" value="7"></div>
+<div><label for="opt-asof">As of date</label><input type="text" id="opt-asof" value="2026-11-15"></div>
+</div>
+<p class="hint">WooCommerce header names work too, and extra columns are ignored. Totals may carry currency symbols and thousands separators. The as of date drives the due, hold, and trial checks.</p>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/woo-subscription-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of woo_subscription_doctor.py. No DOM access in this block.
+// Decimals are {c: BigInt coefficient, e: exponent} with value c * 10^e,
+// mirroring Python Decimal behaviour for the operations used here.
+function Dec(v) {
+  if (v && typeof v === "object" && typeof v.c === "bigint") return v;
+  if (typeof v !== "string" && typeof v !== "number") throw new Error("not a number");
+  var s = String(v).trim();
+  var m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) throw new Error("not a number: " + s);
+  var intPart = m[2] || "";
+  var fracPart = (m[3] !== undefined ? m[3] : (m[4] || ""));
+  var exp = (m[5] ? parseInt(m[5], 10) : 0) - fracPart.length;
+  var digits = (intPart + fracPart).replace(/^0+/, "");
+  if (digits === "") return { c: 0n, e: exp };
+  var c = BigInt(digits);
+  if (m[1] === "-") c = -c;
+  return { c: c, e: exp };
+}
+function decStr(d) {
+  if (d.c === 0n) {
+    if (d.e >= 0) return "0" + "0".repeat(d.e);
+    var z = "0.";
+    for (var i = 0; i < -d.e - 1; i++) z += "0";
+    return z + "0";
+  }
+  var neg = d.c < 0n;
+  var digits = (neg ? -d.c : d.c).toString();
+  var out;
+  if (d.e >= 0) out = digits + "0".repeat(d.e);
+  else {
+    var pos = digits.length + d.e;
+    if (pos > 0) out = digits.slice(0, pos) + "." + digits.slice(pos);
+    else out = "0." + "0".repeat(-pos) + digits;
+  }
+  return (neg ? "-" : "") + out;
+}
+function decAdd(a, b) {
+  var e = Math.min(a.e, b.e);
+  var ca = a.c * (10n ** BigInt(a.e - e));
+  var cb = b.c * (10n ** BigInt(b.e - e));
+  return { c: ca + cb, e: e };
+}
+function decSub(a, b) { return decAdd(a, { c: -b.c, e: b.e }); }
+function decMul(a, b) { return { c: a.c * b.c, e: a.e + b.e }; }
+function decCmp(a, b) {
+  var d = decSub(a, b);
+  return d.c < 0n ? -1 : (d.c > 0n ? 1 : 0);
+}
+function decDiv(a, b) {
+  if (b.c === 0n) throw new Error("division by zero");
+  if (a.c === 0n) return { c: 0n, e: 0 };
+  var neg = (a.c < 0n) !== (b.c < 0n);
+  var num = a.c < 0n ? -a.c : a.c;
+  var den = b.c < 0n ? -b.c : b.c;
+  var baseExp = a.e - b.e;
+  var s = 28 - (num.toString().length - den.toString().length);
+  var q = 0n;
+  for (var tries = 0; tries < 5; tries++) {
+    var N, Dd;
+    if (s >= 0) { N = num * (10n ** BigInt(s)); Dd = den; }
+    else { N = num; Dd = den * (10n ** BigInt(-s)); }
+    q = N / Dd;
+    var r = N % Dd;
+    var twice = r * 2n;
+    if (twice > Dd || (twice === Dd && (q & 1n) === 1n)) q += 1n;
+    var dl = q.toString().length;
+    if (dl === 28) break;
+    s += (28 - dl);
+  }
+  var e = baseExp - s;
+  while (q !== 0n && q % 10n === 0n) { q = q / 10n; e += 1; }
+  return { c: neg ? -q : q, e: e };
+}
+function decQuantize2(a) {
+  // Python Decimal.quantize to 0.01 with ROUND_HALF_EVEN.
+  if (a.e === -2) return { c: a.c, e: -2 };
+  if (a.e > -2) return { c: a.c * (10n ** BigInt(a.e + 2)), e: -2 };
+  var div = 10n ** BigInt(-2 - a.e);
+  var neg = a.c < 0n;
+  var abs = neg ? -a.c : a.c;
+  var q = abs / div;
+  var r = abs % div;
+  var twice = r * 2n;
+  if (twice > div || (twice === div && (q & 1n) === 1n)) q += 1n;
+  return { c: neg ? -q : q, e: -2 };
+}
+var HEADER_ALIASES = {
+  "subscriptionid": "subscription_id", "subscription": "subscription_id", "id": "subscription_id",
+  "customeremail": "customer_email", "email": "customer_email", "billingemail": "customer_email",
+  "product": "product", "productname": "product",
+  "status": "status", "subscriptionstatus": "status",
+  "nextpaymentdate": "next_payment_date", "nextpayment": "next_payment_date",
+  "lastpaymentdate": "last_payment_date", "lastpayment": "last_payment_date",
+  "trialenddate": "trial_end_date", "trialend": "trial_end_date",
+  "total": "total", "recurringtotal": "total", "amount": "total",
+  "billingperiod": "billing_period", "period": "billing_period",
+  "billinginterval": "billing_interval", "interval": "billing_interval",
+  "paymentmethod": "payment_method", "paymentgateway": "payment_method", "gateway": "payment_method",
+  "createddate": "created_date", "created": "created_date", "startdate": "created_date"
+};
+var VALID_STATUSES = ["active", "on-hold", "pending-cancel", "cancelled", "expired", "pending"];
+var VALID_PERIODS = ["day", "week", "month", "year"];
+var EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+function normaliseHeader(name) {
+  return String(name).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function pyRepr(v) {
+  if (v === null || v === undefined) return "None";
+  if (v === true) return "True";
+  if (v === false) return "False";
+  if (typeof v === "number") return String(v);
+  var s = String(v);
+  var q = (s.indexOf("'") >= 0 && s.indexOf('"') < 0) ? '"' : "'";
+  var out = q;
+  for (var i = 0; i < s.length; i++) {
+    var ch = s[i];
+    if (ch === "\\") out += "\\\\";
+    else if (ch === q) out += "\\" + q;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else out += ch;
+  }
+  return out + q;
+}
+function parseCsvRows(text) {
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  var rows = [], row = [], field = "", inQ = false, started = false, i = 0;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    var blank = row.length === 0 && field === "" && !started;
+    endField();
+    rows.push(blank ? null : row);
+    row = []; started = false;
+  }
+  while (i < text.length) {
+    var c = text[i];
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 2; }
+        else { inQ = false; i++; }
+      } else { field += c; i++; }
+    } else if (c === '"' && field === "") { inQ = true; started = true; i++; }
+    else if (c === ",") { endField(); started = true; i++; }
+    else if (c === "\r") { if (text[i + 1] === "\n") i++; endRow(); i++; }
+    else if (c === "\n") { endRow(); i++; }
+    else { field += c; started = true; i++; }
+  }
+  if (inQ || field !== "" || row.length > 0 || started) endRow();
+  return rows;
+}
+function readCsv(text) {
+  var raw = parseCsvRows(text);
+  if (raw.length === 0) return { rows: [], hasId: false };
+  var fieldnames = raw[0] || [];
+  var mapped = fieldnames.map(function (n) {
+    var k = normaliseHeader(n);
+    return HEADER_ALIASES[k] || k;
+  });
+  var rows = [];
+  for (var r = 1; r < raw.length; r++) {
+    if (raw[r] === null) continue;
+    var rec = raw[r], obj = {};
+    for (var c = 0; c < fieldnames.length; c++) {
+      if (fieldnames[c] === null || fieldnames[c] === undefined) continue;
+      obj[mapped[c]] = c < rec.length ? rec[c] : "";
+    }
+    rows.push(obj);
+  }
+  return { rows: rows, hasId: mapped.indexOf("subscription_id") >= 0 };
+}
+function parseDecimalWoo(value, field) {
+  if (value === null || value === undefined) return null;
+  var text = String(value).trim().replace(/\$/g, "").replace(/,/g, "").replace(/£/g, "").replace(/€/g, "");
+  if (text === "") return null;
+  try { return Dec(text); }
+  catch (e) { throw new Error(field + " is not a number: " + pyRepr(value)); }
+}
+function parseIntWoo(value, field) {
+  if (value === null || value === undefined) return null;
+  var text = String(value).trim();
+  if (text === "") return null;
+  if (!/^[+-]?\d+(_\d+)*$/.test(text)) throw new Error(field + " is not a whole number: " + pyRepr(value));
+  return parseInt(text.replace(/_/g, ""), 10);
+}
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function parseDateWoo(value, field) {
+  if (value === null || value === undefined) return null;
+  var text = String(value).trim();
+  if (text === "") return null;
+  var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+  if (m) {
+    var y = +m[1], mo = +m[2], d = +m[3];
+    var ms = Date.UTC(y, mo - 1, d);
+    var chk = new Date(ms);
+    if (chk.getUTCFullYear() === y && chk.getUTCMonth() === mo - 1 && chk.getUTCDate() === d) {
+      return { days: ms / 86400000, iso: m[1] + "-" + pad2(mo) + "-" + pad2(d) };
+    }
+  }
+  throw new Error(field + " is not a YYYY-MM-DD date: " + pyRepr(value));
+}
+function gv(row, key) {
+  var v = row[key];
+  return (v === undefined || v === null) ? "" : v;
+}
+function monthlyAmount(total, period, interval) {
+  if (period === "month") return decDiv(total, Dec(interval));
+  if (period === "year") return decDiv(total, decMul(Dec(12), Dec(interval)));
+  if (period === "week") return decDiv(decMul(total, Dec("4.333333")), Dec(interval));
+  if (period === "day") return decDiv(decMul(total, Dec(30)), Dec(interval));
+  return null;
+}
+function auditRow(row, seenIds, seenActive, options) {
+  var findings = [];
+  var code = String(gv(row, "subscription_id")).trim();
+  var label = code || "(no id)";
+  function add(rule, severity, message) {
+    findings.push({ code: label, rule: rule, severity: severity, message: message });
+  }
+  if (!code) {
+    add("missing-subscription-id", "error", "row has no subscription id, so the subscription cannot be identified");
+    return { findings: findings, total: null, period: "", interval: null };
+  }
+  if (seenIds[code]) add("duplicate-subscription-id", "error", "subscription id " + code + " is listed more than once");
+  else seenIds[code] = true;
+  var status = String(gv(row, "status")).trim().toLowerCase();
+  if (!status) add("missing-status", "error", "subscription has no status");
+  else if (VALID_STATUSES.indexOf(status) < 0) {
+    add("invalid-status", "error", "status " + pyRepr(String(gv(row, "status")).trim()) + " is not one of " + VALID_STATUSES.join(", "));
+  }
+  var email = String(gv(row, "customer_email")).trim();
+  if (!email) {
+    add("missing-customer-email", "error", "subscription has no customer email, so nobody can be contacted about a failed payment");
+  } else if (!EMAIL_RE.test(email)) {
+    add("invalid-email", "error", "customer email " + pyRepr(email) + " is not a valid email address");
+  }
+  var product = String(gv(row, "product")).trim();
+  if (!product) {
+    add("missing-product", "warning", "subscription has no product, so nobody can tell what the customer is paying for");
+  }
+  if (status === "active" && email && product) {
+    var key = email.toLowerCase() + "\u0000" + product.toLowerCase();
+    if (seenActive[key]) {
+      add("duplicate-active-subscription", "warning", "customer " + email + " already has an active subscription for " + product);
+    } else seenActive[key] = true;
+  }
+  var total = null;
+  try { total = parseDecimalWoo(gv(row, "total"), "total"); }
+  catch (e) { add("invalid-total", "error", e.message); }
+  if (total !== null) {
+    if (decCmp(total, Dec(0)) < 0) {
+      add("negative-total", "error", "recurring total " + decStr(total) + " is below zero");
+    } else if (decCmp(total, Dec(0)) === 0 && status === "active") {
+      add("zero-total-active", "warning", "active subscription charges $0.00, so it earns nothing each cycle");
+    }
+  }
+  var period = String(gv(row, "billing_period")).trim().toLowerCase();
+  if (period && VALID_PERIODS.indexOf(period) < 0) {
+    add("invalid-billing-period", "error", "billing period " + pyRepr(String(gv(row, "billing_period")).trim()) + " is not day, week, month, or year");
+  }
+  var interval = null;
+  try { interval = parseIntWoo(gv(row, "billing_interval"), "billing interval"); }
+  catch (e) { add("invalid-billing-interval", "error", e.message); }
+  if (interval !== null && interval < 1) {
+    add("invalid-billing-interval", "error", "billing interval " + interval + " is below 1");
+  }
+  var asOf = options.as_of;
+  var nextPayment = null, lastPayment = null, trialEnd = null, created = null;
+  try { nextPayment = parseDateWoo(gv(row, "next_payment_date"), "next payment date"); }
+  catch (e) { add("invalid-date", "error", e.message); }
+  try { lastPayment = parseDateWoo(gv(row, "last_payment_date"), "last payment date"); }
+  catch (e) { add("invalid-date", "error", e.message); }
+  try { trialEnd = parseDateWoo(gv(row, "trial_end_date"), "trial end date"); }
+  catch (e) { add("invalid-date", "error", e.message); }
+  try { created = parseDateWoo(gv(row, "created_date"), "created date"); }
+  catch (e) { add("invalid-date", "error", e.message); }
+  if (created !== null && created.days > asOf.days) {
+    add("future-date", "error", "created date " + created.iso + " is in the future");
+  }
+  if (status === "active") {
+    if (nextPayment === null) {
+      add("missing-next-payment", "error", "active subscription has no next payment date, so it will never renew");
+    } else {
+      var daysOverdue = asOf.days - nextPayment.days;
+      if (daysOverdue > options.grace_days) {
+        add("past-next-payment", "error", "active subscription renewal was due " + nextPayment.iso + ", " + daysOverdue + " days ago");
+      } else if (daysOverdue < 0 && -daysOverdue <= options.renewal_window) {
+        add("renewal-due-soon", "warning", "active subscription renews on " + nextPayment.iso + ", in " + (-daysOverdue) + " days");
+      }
+    }
+    if (!String(gv(row, "payment_method")).trim()) {
+      add("missing-payment-method", "error", "active subscription has no saved payment method, so the renewal cannot be charged");
+    }
+    if (trialEnd !== null && trialEnd.days < asOf.days && lastPayment === null) {
+      add("trial-ended-no-payment", "error", "trial ended " + trialEnd.iso + " but no payment was ever taken");
+    }
+  } else if (status === "cancelled" || status === "expired") {
+    if (nextPayment !== null && nextPayment.days > asOf.days) {
+      add("cancelled-with-future-payment", "error", status + " subscription still has a future payment date " + nextPayment.iso);
+    }
+  }
+  if (status === "on-hold") {
+    var anchor = lastPayment !== null ? lastPayment : created;
+    if (anchor !== null) {
+      var daysHeld = asOf.days - anchor.days;
+      if (daysHeld > options.hold_days) {
+        add("on-hold-long", "warning", "subscription has been on hold for " + daysHeld + " days, since " + anchor.iso);
+      }
+    }
+  }
+  if (status === "pending" && trialEnd !== null && trialEnd.days < asOf.days) {
+    add("trial-ended-still-pending", "warning", "trial ended " + trialEnd.iso + " but the subscription is still pending");
+  }
+  if (trialEnd !== null && trialEnd.days >= asOf.days && (trialEnd.days - asOf.days) <= options.trial_window) {
+    if (status === "active" || status === "pending") {
+      add("trial-ending-soon", "warning", "trial ends " + trialEnd.iso + ", in " + (trialEnd.days - asOf.days) + " days");
+    }
+  }
+  return { findings: findings, total: total, period: period, interval: interval };
+}
+function optInt(v, fallback) {
+  if (v === undefined || v === null || v === "") return fallback;
+  var n = Number(v);
+  return isFinite(n) ? Math.trunc(n) : fallback;
+}
+function parseAsOf(v) {
+  if (v === undefined || v === null || v === "") {
+    var now = new Date();
+    return { days: Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000) };
+  }
+  try { return parseDateWoo(v, "as-of date"); }
+  catch (e) { return null; }
+}
+function pad18(s) { while (s.length < 18) s += " "; return s; }
+window.runTool = function (inputText, options) {
+  options = options || {};
+  var asOf = parseAsOf(options.asOf);
+  if (asOf === null) return "ERROR: --as-of must be a YYYY-MM-DD date\n";
+  var opts = {
+    grace_days: optInt(options.graceDays, 1),
+    hold_days: optInt(options.holdDays, 14),
+    renewal_window: optInt(options.renewalWindow, 7),
+    trial_window: optInt(options.trialWindow, 7),
+    as_of: asOf
+  };
+  var parsed = readCsv(String(inputText == null ? "" : inputText));
+  if (!parsed.rows.length) return "ERROR: no data rows in input\n";
+  if (!parsed.hasId) return "ERROR: no subscription id column found in input\n";
+  var findings = [], seenIds = {}, seenActive = {}, byStatus = {};
+  var mrr = Dec(0), activeCount = 0;
+  parsed.rows.forEach(function (row) {
+    var res = auditRow(row, seenIds, seenActive, opts);
+    findings = findings.concat(res.findings);
+    var st = String(gv(row, "status")).trim().toLowerCase() || "(blank)";
+    byStatus[st] = (byStatus[st] || 0) + 1;
+    if (String(gv(row, "status")).trim().toLowerCase() === "active" &&
+        res.total !== null && decCmp(res.total, Dec(0)) > 0 &&
+        VALID_PERIODS.indexOf(res.period) >= 0 && res.interval) {
+      var monthly = monthlyAmount(res.total, res.period, res.interval);
+      if (monthly !== null) { mrr = decAdd(mrr, monthly); activeCount += 1; }
+    }
+  });
+  var mrrQ = decQuantize2(mrr);
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.length - errors;
+  var lines = findings.map(function (f) {
+    return f.severity.toUpperCase() + " [" + f.rule + "] " + f.code + ": " + f.message;
+  });
+  var statusKeys = Object.keys(byStatus).sort();
+  if (statusKeys.length) {
+    lines.push("", "Subscriptions by status:");
+    statusKeys.forEach(function (k) { lines.push("  " + pad18(k) + " " + byStatus[k] + " subscriptions"); });
+  }
+  lines.push("", "Active MRR estimate: $" + decStr(mrrQ) + " (" + activeCount + " active subscriptions counted)");
+  lines.push("", "Subscriptions: " + parsed.rows.length + ", findings: " + findings.length + ", errors: " + errors + ", warnings: " + warnings);
+  if (errors === 0 && warnings === 0) lines.push("All subscriptions clean.");
+  return lines.join("\n") + "\n";
+};
+</script>
+<script>
+var SAMPLE = "subscription_id,customer_email,product,status,next_payment_date,last_payment_date,trial_end_date,total,billing_period,billing_interval,payment_method,created_date\r\nSUB-1001,alice@example.com,Monthly Widget Box,active,2026-11-20,2026-10-20,,29.99,month,1,stripe,2026-06-01\r\nSUB-1002,bob@example.com,Monthly Widget Box,active,2026-11-10,2026-10-10,,29.99,month,1,stripe,2026-05-01\r\nSUB-1003,carol@example.com,Annual Pro Plan,active,,2026-01-05,,199.00,year,1,paypal,2025-01-05\r\nSUB-1004,dave@example.com,Monthly Widget Box,active,2026-12-01,2026-11-01,,29.99,month,1,,2026-07-15\r\nSUB-1005,eve@example.com,Monthly Widget Box,on-hold,,2026-09-01,,29.99,month,1,stripe,2026-04-01\r\nSUB-1006,frank@example.com,Quarterly Gadget Crate,pending-cancel,2026-11-30,2026-08-30,,89.00,month,3,stripe,2026-02-01\r\nSUB-1007,grace@example.com,Monthly Widget Box,cancelled,2026-12-15,2026-10-15,,29.99,month,1,stripe,2026-03-01\r\nSUB-1008,heidi@example.com,Annual Pro Plan,expired,,2025-12-01,,199.00,year,1,,2024-12-01\r\nSUB-1001,alice@example.com,Monthly Widget Box,active,2026-12-20,2026-10-20,,29.99,month,1,stripe,2026-06-01\r\nSUB-1010,not-an-email,Monthly Widget Box,active,2026-12-05,2026-11-05,,29.99,month,1,stripe,2026-08-01\r\nSUB-1011,ivan@example.com,Monthly Widget Box,active,2026-12-10,2026-11-10,2026-11-01,0.00,month,1,stripe,2026-09-01\r\nSUB-1012,judy@example.com,Trial Starter Kit,active,,,2026-10-20,9.99,month,1,stripe,2026-10-01\r\nSUB-1013,mallory@example.com,Monthly Widget Box,active,2026-12-01,2026-11-01,,-15.00,fortnight,1,stripe,2026-09-01\r\nSUB-1014,oscar@example.com,,active,2026-12-01,2026-11-01,,19.99,month,1,stripe,2026-10-01\r\nSUB-1015,peggy@example.com,Weekly Snack Box,pending,,,2026-11-18,12.50,week,1,stripe,2026-11-10\r\nSUB-1016,victor@example.com,Monthly Widget Box,active,2026-12-20,2026-11-14,,free,month,1,stripe,2026-13-01\r\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () { inputEl.value = String(reader.result || ""); };
+  reader.readAsText(f);
+});
+document.getElementById("sample").addEventListener("click", function () {
+  inputEl.value = SAMPLE;
+});
+document.getElementById("run").addEventListener("click", function () {
+  var options = {
+    graceDays: document.getElementById("opt-grace").value,
+    holdDays: document.getElementById("opt-hold").value,
+    renewalWindow: document.getElementById("opt-renewal").value,
+    trialWindow: document.getElementById("opt-trial").value,
+    asOf: document.getElementById("opt-asof").value
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "woo-subscription-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+</script>
+</body>
+</html>

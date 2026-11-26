@@ -1,0 +1,6 @@
+subscription_id,customer_email,product,status,next_payment_date,last_payment_date,trial_end_date,total,billing_period,billing_interval,payment_method,created_date
+SUB-2001,alice@example.com,Monthly Widget Box,active,2026-12-20,2026-11-20,,29.99,month,1,stripe,2026-06-01
+SUB-2002,bob@example.com,Annual Pro Plan,active,2027-01-05,2026-01-05,,199.00,year,1,paypal,2025-01-05
+SUB-2003,carol@example.com,Quarterly Gadget Crate,pending-cancel,2026-11-30,2026-08-30,,89.00,month,3,stripe,2026-02-01
+SUB-2004,dave@example.com,Monthly Widget Box,on-hold,,2026-11-10,,29.99,month,1,stripe,2026-04-01
+SUB-2005,eve@example.com,Weekly Snack Box,pending,,,2026-12-18,12.50,week,1,stripe,2026-11-10
